@@ -101,6 +101,10 @@ actor PlaybackCoordinator {
     private var recovery: ReceiverRecovery = .idle
     private var isPlayRequestInFlight = false
     private var pendingSelectedTrack: PendingTrack?
+    /// Bumped whenever a command changes the held state locally. A poll that was already in
+    /// flight then describes the account from before the command and is discarded.
+    private var localChangeGeneration = 0
+    private var lastReceiverReportRefresh: ContinuousClock.Instant?
 
     nonisolated var events: AsyncStream<PlaybackCoordinatorEvent> { eventBus.stream() }
 
@@ -199,7 +203,12 @@ actor PlaybackCoordinator {
 
     @discardableResult
     func refresh() async throws -> PlaybackState? {
+        let generation = localChangeGeneration
         let state = try await api.playbackState()
+        guard generation == localChangeGeneration else {
+            DiagnosticLog.shared.record("playback.stale_poll_discarded", DiagnosticLog.playback(state))
+            return currentPlayback()
+        }
         let decision = Self.reconcile(
             observed: state,
             held: serverPlayback,
@@ -294,9 +303,39 @@ actor PlaybackCoordinator {
             receiverWillRestart()
         case .connectionInterrupted(let restartReceiver):
             receiverConnectionInterrupted(restartReceiver: restartReceiver)
-        case .log, .stateChanged, .exited:
+        case .log(let line):
+            await receiverReported(line)
+        case .stateChanged, .exited:
             break
         }
+    }
+
+    /// Soloist prints its own state ("playing spotify:track:… [1:02 / 3:30]", "paused …").
+    /// When that contradicts the held state, for example because playback was resumed from
+    /// another app while the window was hidden and not polling, re-read Spotify. Otherwise a
+    /// play/pause media key acts on the stale state and Spotify rejects it.
+    private func receiverReported(_ line: String) async {
+        guard let reported = Self.receiverPlayState(in: line),
+              serverPlayback?.isPlaying != reported.isPlaying || serverPlayback?.item?.uri != reported.trackURI,
+              pendingSelectedTrack == nil,
+              !recovery.isRecovering,
+              recovery.restartDeadline == nil else {
+            return
+        }
+        if let last = lastReceiverReportRefresh, last.duration(to: clock.now) < .seconds(3) { return }
+        lastReceiverReportRefresh = clock.now
+        DiagnosticLog.shared.record("playback.receiver_disagrees", ["playing": String(reported.isPlaying)])
+        _ = try? await refresh()
+    }
+
+    nonisolated static func receiverPlayState(in line: String) -> (isPlaying: Bool, trackURI: String)? {
+        for (marker, isPlaying) in [(": playing ", true), (": paused ", false)] {
+            guard let range = line.range(of: marker) else { continue }
+            let uri = line[range.upperBound...].prefix { !$0.isWhitespace }
+            guard uri.hasPrefix("spotify:") else { return nil }
+            return (isPlaying, String(uri))
+        }
+        return nil
     }
 
     /// spotifyd can keep running after its Spotify transport closes, or exit without preserving
@@ -372,6 +411,10 @@ actor PlaybackCoordinator {
             var activeDevice = device
             activeDevice.isActive = true
             var confirmedDevice = activeDevice
+            if shouldPlay, device.name == self.receiverName {
+                try await self.handOffToLocalReceiver(activeDevice, deviceID: deviceID)
+                return
+            }
             try await self.optimistically(updating: { playback in
                 playback?.device = activeDevice
             }) {
@@ -411,6 +454,51 @@ actor PlaybackCoordinator {
                 self.updateReceiver(confirmedDevice)
             }
         }
+    }
+
+    /// Moves playing audio from another device onto the local receiver without losing its place.
+    /// Soloist starts a `play: true` transfer from 0:00, but keeps its position when it is
+    /// activated paused. So arrive paused, seek to where the previous device stopped, and resume.
+    private func handOffToLocalReceiver(_ device: SpotifyDevice, deviceID: String) async throws {
+        // The last poll can be several seconds old; read the source device's exact position.
+        let live = try await api.playbackState()
+        if let live { setPlayback(live) }
+        let readAt = clock.now
+        try await optimistically(updating: { playback in
+            playback?.device = device
+        }) {
+            try await api.transferPlayback(to: deviceID, play: false)
+            let stoppedAt = Self.handOffPosition(of: live, elapsed: readAt.duration(to: clock.now))
+            let confirmed = try await waitUntilDeviceIsActive(
+                expectedID: deviceID,
+                name: device.name,
+                failure: .receiverDidNotBecomeActive(name: device.name)
+            )
+            if let stoppedAt {
+                try await api.seek(to: stoppedAt, on: deviceID)
+            }
+            try await api.play(.resume, on: deviceID)
+            DiagnosticLog.shared.record("command.handoff", ["position_ms": stoppedAt.map(String.init) ?? "none"])
+            serverPlayback?.device = confirmed
+            if let stoppedAt { serverPlayback?.progressMS = stoppedAt }
+            serverPlayback?.isPlaying = true
+            serverPlaybackTimestamp = clock.now
+            eventBus.send(.stateChanged(serverPlayback))
+            updateReceiver(confirmed)
+        }
+    }
+
+    /// Where the source device was when Transfer Playback stopped it, or `nil` when the position
+    /// is unknown or the track has (nearly) ended, so a seek would skip into the next track.
+    nonisolated static func handOffPosition(of playback: PlaybackState?, elapsed: Duration) -> Int? {
+        guard let playback, let duration = playback.item?.durationMS else { return nil }
+        var position = playback.progressMS
+        if playback.isPlaying {
+            let components = elapsed.components
+            position += Int(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000)
+        }
+        guard position > 0, position < duration - 2_000 else { return nil }
+        return position
     }
 
     func playLocally(_ request: PlayRequest, preview: SpotifyTrack? = nil) async throws {
@@ -461,6 +549,7 @@ actor PlaybackCoordinator {
     }
 
     private func installPendingPreview(_ preview: SpotifyTrack, request: PlayRequest) {
+        localChangeGeneration += 1
         pendingSelectedTrack = PendingTrack(
             uri: preview.uri,
             deadline: clock.now.advanced(by: configuration.pendingTrackConfirmationTimeout)
@@ -520,6 +609,7 @@ actor PlaybackCoordinator {
         if isLocal {
             var paused = currentPlayback()
             paused?.isPlaying = false
+            localChangeGeneration += 1
             setPlayback(paused)
         }
         cancelReceiverRecovery()
@@ -711,6 +801,7 @@ actor PlaybackCoordinator {
     ) async throws {
         let original = serverPlayback
         let originalTimestamp = serverPlaybackTimestamp
+        localChangeGeneration += 1
         // Materialize elapsed playback before resetting the interpolation clock. Otherwise
         // pause, shuffle, volume, or transfer rewinds to the last poll's position.
         serverPlayback = currentPlayback()
@@ -964,8 +1055,15 @@ actor PlaybackCoordinator {
         positionMS: Int
     ) -> PlayRequest {
         guard let track = snapshot.item else { return .resume }
+        // Spotify can report a relinked track (the same song from another release) inside an
+        // album that does not contain that URI. The receiver then stops, so an album context
+        // that is not the track's own album is skipped instead of tried first.
+        let albumContextHoldsTrack: (String) -> Bool = { uri in
+            track.album?.uri == nil || track.album?.uri == uri
+        }
         if let contextURI = snapshot.contextURI,
-           contextURI.hasPrefix("spotify:album:") || contextURI.hasPrefix("spotify:playlist:") {
+           contextURI.hasPrefix("spotify:playlist:") ||
+            (contextURI.hasPrefix("spotify:album:") && albumContextHoldsTrack(contextURI)) {
             return .context(uri: contextURI, offsetURI: track.uri, positionMS: positionMS)
         }
         if let albumURI = track.album?.uri {

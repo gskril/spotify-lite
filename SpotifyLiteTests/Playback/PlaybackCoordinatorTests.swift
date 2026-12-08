@@ -1006,6 +1006,171 @@ final class PlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(playback?.isPlaying, true)
     }
 
+    func testTransferToLocalReceiverResumesAtTheSourceDevicePosition() async throws {
+        let phone = SpotifyDevice(
+            id: "phone",
+            isActive: true,
+            isPrivateSession: false,
+            isRestricted: false,
+            name: "iPhone",
+            type: "smartphone",
+            volumePercent: 60,
+            supportsVolume: true
+        )
+        let localInactive = makeDevice(id: "local", active: false)
+        let localActive = makeDevice(id: "local", active: true)
+        let track = makeTrack(id: "song", name: "Song")
+        let playingOnPhone = PlaybackState(
+            item: track,
+            progressMS: 91_000,
+            isPlaying: true,
+            device: phone,
+            shuffle: false,
+            repeatMode: .off
+        )
+        let api = PlaybackAPISpy(
+            deviceResponses: [[phone, localActive]],
+            playbackResponses: [playingOnPhone, playingOnPhone]
+        )
+        let coordinator = PlaybackCoordinator(
+            api: api,
+            receiverManager: ReceiverManagerSpy(),
+            receiverName: localInactive.name,
+            configuration: .init(refreshAfterCommands: false)
+        )
+
+        _ = try await coordinator.refresh()
+        try await coordinator.transferPlayback(to: localInactive)
+
+        let calls = await api.calls
+        XCTAssertEqual(calls.count, 6)
+        XCTAssertEqual(Array(calls.prefix(4)), ["playback", "playback", "transfer:local:false", "devices"])
+        let seek = try XCTUnwrap(calls[4].split(separator: ":").dropFirst().first.flatMap { Int($0) })
+        XCTAssertTrue(calls[4].hasPrefix("seek:") && calls[4].hasSuffix(":local"))
+        XCTAssertGreaterThanOrEqual(seek, 91_000)
+        XCTAssertLessThan(seek, 92_000)
+        XCTAssertEqual(calls[5], "play:local:resume")
+        let playback = await coordinator.currentPlayback()
+        XCTAssertEqual(playback?.device?.id, "local")
+        XCTAssertEqual(playback?.isPlaying, true)
+        XCTAssertGreaterThanOrEqual(playback?.progressMS ?? 0, 91_000)
+    }
+
+    func testHandOffPositionSkipsUnknownAndEndingTracks() {
+        let track = makeTrack(id: "song", name: "Song") // 180 s
+        func state(_ progress: Int, playing: Bool = true) -> PlaybackState {
+            PlaybackState(item: track, progressMS: progress, isPlaying: playing, device: nil, shuffle: false, repeatMode: .off)
+        }
+        XCTAssertEqual(PlaybackCoordinator.handOffPosition(of: state(10_000), elapsed: .milliseconds(250)), 10_250)
+        XCTAssertEqual(PlaybackCoordinator.handOffPosition(of: state(10_000, playing: false), elapsed: .seconds(1)), 10_000)
+        XCTAssertNil(PlaybackCoordinator.handOffPosition(of: state(0, playing: false), elapsed: .zero))
+        XCTAssertNil(PlaybackCoordinator.handOffPosition(of: state(179_000), elapsed: .zero))
+        XCTAssertNil(PlaybackCoordinator.handOffPosition(of: nil, elapsed: .zero))
+    }
+
+    func testRestoreSkipsAnAlbumContextThatIsNotTheTracksAlbum() async throws {
+        let track = makeTrack(id: "relinked", name: "Relinked", albumURI: "spotify:album:own")
+        let receiver = makeDevice(id: "local", active: false)
+        let api = PlaybackAPISpy(
+            deviceResponses: [[receiver]],
+            playbackResponses: [PlaybackState(
+                item: track,
+                progressMS: 42_000,
+                isPlaying: false,
+                device: nil,
+                shuffle: false,
+                repeatMode: .off,
+                contextURI: "spotify:album:other-release"
+            )]
+        )
+        let coordinator = PlaybackCoordinator(
+            api: api,
+            receiverManager: ReceiverManagerSpy(),
+            receiverName: receiver.name,
+            configuration: .init(
+                receiverDiscoveryTimeout: .seconds(1),
+                initialDiscoveryDelay: .milliseconds(1),
+                maximumDiscoveryDelay: .milliseconds(5),
+                refreshAfterCommands: false
+            )
+        )
+
+        _ = try await coordinator.refresh()
+        try await coordinator.play()
+
+        let plays = await api.calls.filter { $0.hasPrefix("play:") }
+        XCTAssertEqual(plays, ["play:local:context(spotify:album:own)@42000"])
+    }
+
+    func testPollInFlightDuringPauseDoesNotResurrectPlaying() async throws {
+        let receiver = makeDevice(id: "local", active: true)
+        let track = makeTrack(id: "song", name: "Song")
+        let playing = PlaybackState(
+            item: track, progressMS: 10_000, isPlaying: true, device: receiver, shuffle: false, repeatMode: .off
+        )
+        let api = PlaybackAPISpy(
+            deviceResponses: [],
+            playbackResponses: [playing, playing],
+            playbackDelay: .milliseconds(100)
+        )
+        let coordinator = PlaybackCoordinator(
+            api: api,
+            receiverManager: ReceiverManagerSpy(),
+            receiverName: receiver.name,
+            configuration: .init(refreshAfterCommands: false)
+        )
+        _ = try await coordinator.refresh()
+
+        let staleRefresh = Task { try await coordinator.refresh() }
+        try await waitForPlaybackCalls(api, count: 2)
+        try await coordinator.pause()
+        _ = try await staleRefresh.value
+
+        let playback = await coordinator.currentPlayback()
+        XCTAssertEqual(playback?.isPlaying, false)
+    }
+
+    func testReceiverReportingPlaybackTheAppMissedTriggersRefresh() async throws {
+        let receiver = makeDevice(id: "local", active: true)
+        let track = makeTrack(id: "song", name: "Song")
+        let paused = PlaybackState(
+            item: track, progressMS: 10_000, isPlaying: false, device: receiver, shuffle: false, repeatMode: .off
+        )
+        var playing = paused
+        playing.isPlaying = true
+        playing.progressMS = 60_000
+        let api = PlaybackAPISpy(deviceResponses: [], playbackResponses: [paused, playing])
+        let coordinator = PlaybackCoordinator(
+            api: api,
+            receiverManager: ReceiverManagerSpy(),
+            receiverName: receiver.name,
+            configuration: .init(refreshAfterCommands: false)
+        )
+        _ = try await coordinator.refresh()
+
+        // Agrees with the held state: no extra request.
+        await coordinator.handleReceiverEvent(.log("[stdout] 2026-12-01 10:00:00.000: paused spotify:track:song \"Song\" by \"Artist\" [0:10 / 3:00]"))
+        var playbackCalls = await api.playbackCallCount()
+        XCTAssertEqual(playbackCalls, 1)
+
+        await coordinator.handleReceiverEvent(.log("[stdout] 2026-12-01 10:00:50.000: playing spotify:track:song \"Song\" by \"Artist\" [1:00 / 3:00]"))
+        playbackCalls = await api.playbackCallCount()
+        let playback = await coordinator.currentPlayback()
+        XCTAssertEqual(playbackCalls, 2)
+        XCTAssertEqual(playback?.isPlaying, true)
+    }
+
+    func testReceiverPlayStateParsesSoloistStatusLines() {
+        let playing = PlaybackCoordinator.receiverPlayState(
+            in: "[stdout] 2026-12-04 10:12:41.643: playing spotify:track:6Ty8 \"Heaven Sent\" by \"St. Lundi\" [0:00 / 3:36]"
+        )
+        XCTAssertEqual(playing?.isPlaying, true)
+        XCTAssertEqual(playing?.trackURI, "spotify:track:6Ty8")
+        let paused = PlaybackCoordinator.receiverPlayState(in: "[stdout] 2026-12-04 10:12:41.643: paused spotify:track:abc \"X\" [1:00 / 2:00]")
+        XCTAssertEqual(paused?.isPlaying, false)
+        XCTAssertNil(PlaybackCoordinator.receiverPlayState(in: "[stdout] 2026-12-04 10:12:41.643: became active device"))
+    }
+
     func testTransferPlaybackRejectsRestrictedDevice() async {
         let restricted = SpotifyDevice(
             id: "restricted",
@@ -1182,6 +1347,7 @@ private actor PlaybackAPISpy: SpotifyAPIProviding {
     private var deviceResponses: [[SpotifyDevice]]
     private var playbackResponses: [PlaybackState?]
     private let operationDelay: Duration
+    private let playbackDelay: Duration
     private let pauseError: SpotifyAPIError?
     private let recentlyPlayedTracks: [SpotifyTrack]
     private let mostRecentPlayedAt: Date
@@ -1197,8 +1363,10 @@ private actor PlaybackAPISpy: SpotifyAPIProviding {
         mostRecentPlayedAt: Date = Date(),
         historyError: SpotifyAPIError? = nil,
         operationDelay: Duration = .zero,
+        playbackDelay: Duration = .zero,
         pauseError: SpotifyAPIError? = nil
     ) {
+        self.playbackDelay = playbackDelay
         self.mostRecentPlayedAt = mostRecentPlayedAt
         self.historyError = historyError
         self.deviceResponses = deviceResponses
@@ -1230,7 +1398,9 @@ private actor PlaybackAPISpy: SpotifyAPIProviding {
     func playbackState() async throws -> PlaybackState? {
         calls.append("playback")
         guard !playbackResponses.isEmpty else { return nil }
-        return playbackResponses.removeFirst()
+        let response = playbackResponses.removeFirst()
+        if playbackDelay != .zero { try await Task.sleep(for: playbackDelay) }
+        return response
     }
     func playbackQueue() async throws -> PlaybackQueue { .init(currentlyPlaying: nil, upcoming: []) }
 
