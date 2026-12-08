@@ -1434,6 +1434,9 @@ private actor PlaybackAPISpy: SpotifyAPIProviding {
     func setRepeat(_ mode: RepeatMode, on deviceID: String?) async throws { await recordOperation("repeat:\(mode.rawValue):\(deviceID ?? "nil")") }
     func addToQueue(uri: String, on deviceID: String?) async throws { await recordOperation("queue:\(uri):\(deviceID ?? "nil")") }
     func search(_ query: String, types: Set<SearchType>) async throws -> SearchResults { .init() }
+    func artistDiscography(artistID: String) async throws -> SpotifyArtistDiscography { .init() }
+    func artist(id: String) async throws -> SpotifyArtist { throw CancellationError() }
+    func albumDetail(id: String) async throws -> SpotifyAlbumDetail { throw CancellationError() }
 
     private func recordOperation(_ value: String) async {
         calls.append(value)

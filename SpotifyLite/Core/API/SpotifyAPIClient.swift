@@ -258,6 +258,62 @@ actor SpotifyAPIClient: SpotifyAPIProviding {
         )
     }
 
+    /// Loads the artist's albums and singles. Spotify serves at most 10 per page here, so
+    /// the page count is capped to keep very prolific artists from draining the quota.
+    func artistDiscography(artistID: String) async throws -> SpotifyArtistDiscography {
+        guard !artistID.isEmpty else {
+            throw SpotifyAPIError.invalidRequest("An artist ID is required.")
+        }
+        var endpoint = Endpoint(
+            method: "GET",
+            path: "artists/\(artistID)/albums",
+            query: [
+                URLQueryItem(name: "include_groups", value: "album,single"),
+                URLQueryItem(name: "limit", value: "10")
+            ]
+        )
+        var releases: [SpotifyAlbumSummary] = []
+        var seenIDs = Set<String>()
+        for _ in 0..<Self.maximumArtistReleasePages {
+            try Task.checkCancellation()
+            let page = try await decode(SpotifyPage<LossTolerant<SpotifyAlbumSummary>>.self, from: endpoint)
+            for release in page.items.compactMap(\.value) where seenIDs.insert(release.id).inserted {
+                releases.append(release)
+            }
+            guard let next = page.next.flatMap(URL.init(string:)) else { break }
+            endpoint = Endpoint(method: "GET", absoluteURL: next)
+        }
+        return SpotifyArtistDiscography(
+            albums: releases.filter { $0.albumType != "single" },
+            singles: releases.filter { $0.albumType == "single" }
+        )
+    }
+
+    private static let maximumArtistReleasePages = 10
+
+    func artist(id: String) async throws -> SpotifyArtist {
+        guard !id.isEmpty else { throw SpotifyAPIError.invalidRequest("An artist ID is required.") }
+        return try await decode(SpotifyArtist.self, from: Endpoint(method: "GET", path: "artists/\(id)"))
+    }
+
+    /// Loads an album and every page of its tracks.
+    func albumDetail(id: String) async throws -> SpotifyAlbumDetail {
+        guard !id.isEmpty else { throw SpotifyAPIError.invalidRequest("An album ID is required.") }
+        let response = try await decode(AlbumDetailResponse.self, from: Endpoint(method: "GET", path: "albums/\(id)"))
+        let tracks: [SpotifyTrack]
+        if let firstPage = response.tracks {
+            tracks = try await collectRemaining(
+                after: firstPage,
+                as: LossTolerant<SpotifyTrack>.self,
+                transform: { $0.value }
+            )
+        } else {
+            tracks = []
+        }
+        let album = response.album
+        return SpotifyAlbumDetail(album: album, tracks: tracks.map { $0.withAlbum(album) })
+    }
+
     private func playbackCommand(
         method: String,
         path: String,
@@ -622,6 +678,22 @@ private struct SearchResponse: Decodable, Sendable {
     let albums: SpotifyPage<LossTolerant<SpotifyAlbumSummary>>?
     let artists: SpotifyPage<LossTolerant<SpotifyArtist>>?
     let playlists: SpotifyPage<LossTolerant<SpotifyPlaylistSummary>>?
+}
+
+/// `GET /albums/{id}`: the album's own fields plus a first page of its tracks.
+private struct AlbumDetailResponse: Decodable, Sendable {
+    let album: SpotifyAlbumSummary
+    let tracks: SpotifyPage<LossTolerant<SpotifyTrack>>?
+
+    init(from decoder: Decoder) throws {
+        album = try SpotifyAlbumSummary(from: decoder)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        tracks = try? container.decodeIfPresent(SpotifyPage<LossTolerant<SpotifyTrack>>.self, forKey: .tracks)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case tracks
+    }
 }
 
 private struct PlaylistDetailResponse: Decodable, Sendable {

@@ -104,12 +104,12 @@ struct HomeView: View {
 
     private var dayMixHero: some View {
         Button {
-            environment.presentGeneratedMix(
+            environment.open(.generatedMix(GeneratedMixPresentation(
                 title: dayMixTitle,
                 subtitle: dayMixSubtitle,
                 symbol: dayPartSymbol,
                 tracks: dayMix
-            )
+            )))
         } label: {
             HStack(spacing: 22) {
                 MixArtwork(symbol: dayPartSymbol, size: 142, cornerRadius: 18, symbolSize: 48)
@@ -163,7 +163,7 @@ struct HomeView: View {
                     PlaylistCard(
                         playlist: playlist,
                         artworkSize: 154,
-                        onOpen: { environment.presentPlaylist(playlist) },
+                        onOpen: { environment.open(.playlist(playlist)) },
                         onPlay: { playContext(playlist.uri) }
                     )
                 }
@@ -178,7 +178,7 @@ struct HomeView: View {
                     PlaylistCard(
                         playlist: playlist,
                         artworkSize: 154,
-                        onOpen: { environment.presentPlaylist(playlist) },
+                        onOpen: { environment.open(.playlist(playlist)) },
                         onPlay: { playContext(playlist.uri) }
                     )
                 }

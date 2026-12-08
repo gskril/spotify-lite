@@ -25,7 +25,12 @@ final class AppEnvironment: ObservableObject {
             browseCache.clear()
         }
     }
-    @Published var selectedDestination: AppDestination? = .home
+    @Published var selectedDestination: AppDestination? = .home {
+        // Choosing a sidebar item returns to its top level, as in Spotify.
+        didSet { detailPath = [] }
+    }
+    /// Pages opened over the selected destination, newest last.
+    @Published var detailPath: [DetailRoute] = []
     @Published var playback: PlaybackState? {
         didSet {
             systemMediaController.update(playback: playback)
@@ -42,8 +47,6 @@ final class AppEnvironment: ObservableObject {
     }
     @Published private(set) var receiverState: ReceiverState = .stopped
     @Published var alertMessage: String?
-    @Published var presentedPlaylist: SpotifyPlaylistSummary?
-    @Published var presentedGeneratedMix: GeneratedMixPresentation?
     @Published private(set) var isStartingPlayback = false
     @Published private(set) var searchFocusRequest = UUID()
 
@@ -91,32 +94,9 @@ final class AppEnvironment: ObservableObject {
         navigate(to: .search)
     }
 
-    func presentPlaylist(_ playlist: SpotifyPlaylistSummary) {
-        presentedGeneratedMix = nil
-        presentedPlaylist = playlist
-    }
-
-    func dismissPlaylist() {
-        presentedPlaylist = nil
-    }
-
-    func presentGeneratedMix(
-        title: String,
-        subtitle: String,
-        symbol: String,
-        tracks: [SpotifyTrack]
-    ) {
-        presentedPlaylist = nil
-        presentedGeneratedMix = GeneratedMixPresentation(
-            title: title,
-            subtitle: subtitle,
-            symbol: symbol,
-            tracks: tracks
-        )
-    }
-
-    func dismissGeneratedMix() {
-        presentedGeneratedMix = nil
+    func open(_ route: DetailRoute) {
+        guard detailPath.last != route else { return }
+        detailPath.append(route)
     }
 
     func installKeyboardMonitor() {

@@ -75,7 +75,7 @@ struct LibraryView: View {
             }
         case .albums:
             if albums.isEmpty { emptyView(for: selection) }
-            else { collectionGrid(albums.map { ($0.id, $0.name, $0.artists.displayNames, $0.images.artworkURL(forPointSize: 148), $0.uri, "square.stack") }, section: .albums) }
+            else { albumGrid }
         case .playlists:
             if playlists.isEmpty { emptyView(for: selection) }
             else { playlistGrid }
@@ -90,24 +90,23 @@ struct LibraryView: View {
         )
     }
 
-    private func collectionGrid(_ items: [(String, String, String, URL?, String, String)], section: Section) -> some View {
+    private var albumGrid: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 18)], spacing: 22) {
-                ForEach(items, id: \.0) { item in
-                    Button { playContext(item.4) } label: {
-                        VStack(alignment: .leading, spacing: 9) {
-                            ArtworkView(url: item.3, size: 148, cornerRadius: 10, symbol: item.5)
-                                .frame(maxWidth: .infinity)
-                            Text(item.1).fontWeight(.semibold).lineLimit(1)
-                            Text(item.2).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .onAppear { loadMoreIfNeeded(for: section, itemID: item.0) }
+                ForEach(albums) { album in
+                    MediaCard(
+                        title: album.name,
+                        subtitle: album.artists.displayNames,
+                        artworkURL: album.images.artworkURL(forPointSize: 148),
+                        symbol: "square.stack",
+                        size: 148,
+                        onOpen: { environment.open(.album(album)) },
+                        onPlay: { playContext(album.uri) }
+                    )
+                    .onAppear { loadMoreIfNeeded(for: .albums, itemID: album.id) }
                 }
             }
-            paginationStatus(for: section)
+            paginationStatus(for: .albums)
             .padding(28)
         }
     }
@@ -119,7 +118,7 @@ struct LibraryView: View {
                     PlaylistCard(
                         playlist: playlist,
                         artworkSize: 148,
-                        onOpen: { environment.presentPlaylist(playlist) },
+                        onOpen: { environment.open(.playlist(playlist)) },
                         onPlay: { playContext(playlist.uri) }
                     )
                     .onAppear { loadMoreIfNeeded(for: .playlists, itemID: playlist.id) }

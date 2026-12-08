@@ -20,41 +20,6 @@ struct RootView: View {
                     OnboardingView(environment: environment)
                 }
             }
-
-            if let playlist = environment.presentedPlaylist {
-                ModalCardLayer(
-                    id: playlist.id,
-                    closeLabel: "Close playlist",
-                    backdropIdentifier: "playlistBackdrop",
-                    onDismiss: environment.dismissPlaylist
-                ) {
-                    PlaylistDetailView(
-                        environment: environment,
-                        playlist: playlist,
-                        onDismiss: environment.dismissPlaylist
-                    )
-                }
-                .zIndex(10)
-            }
-
-            if let mix = environment.presentedGeneratedMix {
-                ModalCardLayer(
-                    id: mix.id,
-                    closeLabel: "Close mix",
-                    backdropIdentifier: "mixBackdrop",
-                    onDismiss: environment.dismissGeneratedMix
-                ) {
-                    GeneratedMixDetailView(
-                        environment: environment,
-                        title: mix.title,
-                        subtitle: mix.subtitle,
-                        symbol: mix.symbol,
-                        tracks: mix.tracks,
-                        onDismiss: environment.dismissGeneratedMix
-                    )
-                }
-                .zIndex(10)
-            }
         }
         .tint(AppTheme.accent)
         .task { await bootstrapIfPossible() }
@@ -145,20 +110,40 @@ struct RootView: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 260)
         } detail: {
             VStack(spacing: 0) {
-                Group {
-                    switch environment.selectedDestination ?? .home {
-                    case .home: HomeView(environment: environment, user: user)
-                    case .library: LibraryView(environment: environment)
-                    case .search: SearchView(environment: environment)
-                    case .settings: SettingsView(environment: environment)
+                NavigationStack(path: $environment.detailPath) {
+                    Group {
+                        switch environment.selectedDestination ?? .home {
+                        case .home: HomeView(environment: environment, user: user)
+                        case .library: LibraryView(environment: environment)
+                        case .search: SearchView(environment: environment)
+                        case .settings: SettingsView(environment: environment)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .navigationTitle(environment.selectedDestination?.title ?? "Spotify Lite")
+                    .navigationDestination(for: DetailRoute.self) { route in
+                        detailPage(for: route)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color(nsColor: .windowBackgroundColor))
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 NowPlayingBar(environment: environment)
             }
             .background(Color(nsColor: .windowBackgroundColor))
         }
-        .navigationTitle(environment.selectedDestination?.title ?? "Spotify Lite")
+        .environment(\.openDetail, OpenDetailAction(id: "main") { [environment] route in
+            environment.open(route)
+        })
+    }
+
+    @ViewBuilder
+    private func detailPage(for route: DetailRoute) -> some View {
+        switch route {
+        case .playlist(let playlist): PlaylistDetailView(environment: environment, playlist: playlist)
+        case .album(let album): AlbumDetailView(environment: environment, album: album)
+        case .artist(let artist): ArtistDetailView(environment: environment, artist: artist)
+        case .generatedMix(let mix): GeneratedMixDetailView(environment: environment, mix: mix)
+        }
     }
 
     private func userInitial(_ user: SpotifyUser) -> String {

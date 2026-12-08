@@ -55,20 +55,17 @@ struct NowPlayingBar: View {
         }
     }
 
+    /// Artwork opens the full player; the title opens its album and each artist their page.
     private func trackSummary(width: CGFloat?) -> some View {
-        Button { showingPlayer = true } label: {
-            HStack(spacing: 11) {
+        HStack(spacing: 11) {
+            Button { showingPlayer = true } label: {
                 ArtworkView(url: track?.album?.images.artworkURL(forPointSize: 48), size: 48)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(track?.name ?? "Nothing playing")
-                        .fontWeight(.semibold).lineLimit(1)
-                    Text(track.map { $0.artists.displayNames } ?? playerSubtitle)
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
             }
-            .frame(width: width, alignment: .leading)
+            .buttonStyle(.plain)
+            .help("Show Now Playing")
+            NowPlayingCredits(track: track, placeholderSubtitle: playerSubtitle)
         }
-        .buttonStyle(.plain)
+        .frame(width: width, alignment: .leading)
     }
 
     private var playbackControls: some View {
@@ -476,6 +473,39 @@ private struct DevicePickerView: View {
     }
 }
 
+/// The playing track's title, linked to its album, over its linked artists.
+private struct NowPlayingCredits: View {
+    let track: SpotifyTrack?
+    let placeholderSubtitle: String
+    var titleFont: Font = .body.weight(.semibold)
+    var subtitleFont: Font = .caption
+    var alignment: HorizontalAlignment = .leading
+
+    var body: some View {
+        VStack(alignment: alignment, spacing: 3) {
+            Group {
+                if let track, let album = track.album, !album.id.isEmpty {
+                    DetailLinks(items: [(track.name, .album(album))], tint: .primary)
+                } else {
+                    Text(track?.name ?? "Nothing playing")
+                }
+            }
+            .font(titleFont)
+            .lineLimit(1)
+
+            Group {
+                if let track {
+                    DetailLinks(artists: track.artists)
+                } else {
+                    Text(placeholderSubtitle).foregroundStyle(.secondary)
+                }
+            }
+            .font(subtitleFont)
+            .lineLimit(1)
+        }
+    }
+}
+
 struct ExpandedPlayerView: View {
     @ObservedObject var environment: AppEnvironment
     @Environment(\.dismiss) private var dismiss
@@ -490,11 +520,18 @@ struct ExpandedPlayerView: View {
             }
             ArtworkView(url: track?.album?.images.artworkURL(forPointSize: 270), size: 270, cornerRadius: 16)
                 .shadow(color: .black.opacity(0.25), radius: 20, y: 10)
-            VStack(spacing: 5) {
-                Text(track?.name ?? "Nothing playing").font(.title2.bold()).lineLimit(1)
-                Text(track?.artists.displayNames ?? "Choose music from Home, Library, or Search")
-                    .foregroundStyle(.secondary).lineLimit(1)
-            }
+            NowPlayingCredits(
+                track: track,
+                placeholderSubtitle: "Choose music from Home, Library, or Search",
+                titleFont: .title2.bold(),
+                subtitleFont: .body,
+                alignment: .center
+            )
+            // Opening a page from here closes the sheet so the page is visible.
+            .environment(\.openDetail, OpenDetailAction(id: "expandedPlayer") { [environment, dismiss] route in
+                dismiss()
+                environment.open(route)
+            })
             VStack(spacing: 6) {
                 PlayerProgressTrack(environment: environment, showsTimes: true)
             }

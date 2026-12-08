@@ -32,6 +32,9 @@ protocol SpotifyAPIProviding: Sendable {
     func setRepeat(_ mode: RepeatMode, on deviceID: String?) async throws
     func addToQueue(uri: String, on deviceID: String?) async throws
     func search(_ query: String, types: Set<SearchType>) async throws -> SearchResults
+    func artistDiscography(artistID: String) async throws -> SpotifyArtistDiscography
+    func artist(id: String) async throws -> SpotifyArtist
+    func albumDetail(id: String) async throws -> SpotifyAlbumDetail
 }
 
 /// Events from the receiver supervisor. The supervisor is the only source of `ReceiverState`:

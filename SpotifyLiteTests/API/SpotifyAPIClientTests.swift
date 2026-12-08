@@ -279,6 +279,47 @@ final class SpotifyAPIClientTests: XCTestCase {
         ])
     }
 
+    func testArtistDiscographyFollowsPagesAndSplitsAlbumsFromSingles() async throws {
+        let first = #"{"items":[{"id":"25","name":"25","uri":"spotify:album:25","album_type":"album","artists":[],"images":[],"release_date":"2015-11-20"},"unavailable"],"next":"https://unit.test/v1/artists/adele/albums?offset=10"}"#
+        let second = #"{"items":[{"id":"easy","name":"Easy On Me","uri":"spotify:album:easy","album_type":"single","artists":[],"images":[],"release_date":"2021-10-14"},{"id":"25","name":"25","uri":"spotify:album:25","album_type":"album","artists":[],"images":[]}],"next":null}"#
+        let recorder = APIRequestRecorder(responses: [
+            .init(status: 200, body: first),
+            .init(status: 200, body: second)
+        ])
+        APIURLProtocolStub.handler = { try recorder.respond(to: $0) }
+        let api = makeAPI(authorizer: APIMockAuthorizer(token: "token"))
+
+        let result = try await api.artistDiscography(artistID: "adele")
+
+        XCTAssertEqual(result.albums.map(\.id), ["25"])
+        XCTAssertEqual(result.singles.map(\.id), ["easy"])
+        XCTAssertEqual(result.albums.first?.releaseYear, "2015")
+        let components = try XCTUnwrap(URLComponents(url: try XCTUnwrap(recorder.requests.first?.url), resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.path, "/v1/artists/adele/albums")
+        XCTAssertEqual(components.queryItems?.first { $0.name == "include_groups" }?.value, "album,single")
+        XCTAssertEqual(components.queryItems?.first { $0.name == "limit" }?.value, "10")
+        XCTAssertEqual(recorder.requests.count, 2)
+    }
+
+    func testAlbumDetailFollowsTrackPagesAndAttachesTheAlbum() async throws {
+        let album = #"{"id":"25","name":"25","uri":"spotify:album:25","album_type":"album","artists":[{"id":"adele","name":"Adele"}],"images":[],"release_date":"2015-11-20","tracks":{"items":[{"id":"hello","name":"Hello","uri":"spotify:track:hello","duration_ms":295000,"explicit":false,"artists":[]},null],"next":"https://unit.test/v1/albums/25/tracks?offset=1"}}"#
+        let nextPage = #"{"items":[{"id":"skyfall","name":"Send My Love","uri":"spotify:track:send","duration_ms":223000,"explicit":false,"artists":[]}],"next":null}"#
+        let recorder = APIRequestRecorder(responses: [
+            .init(status: 200, body: album),
+            .init(status: 200, body: nextPage)
+        ])
+        APIURLProtocolStub.handler = { try recorder.respond(to: $0) }
+        let api = makeAPI(authorizer: APIMockAuthorizer(token: "token"))
+
+        let result = try await api.albumDetail(id: "25")
+
+        XCTAssertEqual(result.album.name, "25")
+        XCTAssertEqual(result.album.albumType, "album")
+        XCTAssertEqual(result.tracks.map(\.id), ["hello", "skyfall"])
+        XCTAssertEqual(result.tracks.map { $0.album?.id }, ["25", "25"])
+        XCTAssertEqual(recorder.requests.map { $0.url?.path }, ["/v1/albums/25", "/v1/albums/25/tracks"])
+    }
+
     func testPlaylistDetailReturnsRestrictedStateForDevelopmentMode403() async throws {
         let recorder = APIRequestRecorder(responses: [
             .init(status: 403, body: #"{"error":{"status":403,"message":"Only owned or collaborative playlists are available"}}"#)

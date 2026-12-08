@@ -59,11 +59,29 @@ struct SpotifyAlbumSummary: Codable, Sendable, Equatable, Identifiable {
     let artists: [SpotifyArtist]
     let images: [SpotifyImage]
     let releaseDate: String?
+    /// `album`, `single`, or `compilation`.
+    var albumType: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, name, uri, artists, images
         case releaseDate = "release_date"
+        case albumType = "album_type"
     }
+
+    /// The release year for subtitles, from Spotify's `YYYY`, `YYYY-MM`, or `YYYY-MM-DD` date.
+    var releaseYear: String? { releaseDate.map { String($0.prefix(4)) } }
+}
+
+struct SpotifyAlbumDetail: Sendable, Equatable {
+    let album: SpotifyAlbumSummary
+    /// Each track carries `album`, which Spotify omits inside an album response.
+    let tracks: [SpotifyTrack]
+}
+
+/// An artist's own releases, newest first as Spotify orders them.
+struct SpotifyArtistDiscography: Sendable, Equatable {
+    var albums: [SpotifyAlbumSummary] = []
+    var singles: [SpotifyAlbumSummary] = []
 }
 
 struct SpotifyTrack: Codable, Sendable, Equatable, Identifiable {
@@ -78,6 +96,10 @@ struct SpotifyTrack: Codable, Sendable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, name, uri, explicit, artists, album
         case durationMS = "duration_ms"
+    }
+
+    func withAlbum(_ album: SpotifyAlbumSummary) -> SpotifyTrack {
+        SpotifyTrack(id: id, name: name, uri: uri, durationMS: durationMS, explicit: explicit, artists: artists, album: album)
     }
 }
 

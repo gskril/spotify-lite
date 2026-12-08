@@ -2,57 +2,36 @@ import SwiftUI
 
 struct GeneratedMixDetailView: View {
     @ObservedObject var environment: AppEnvironment
-
-    let title: String
-    let subtitle: String
-    let symbol: String
-    let tracks: [SpotifyTrack]
-    let onDismiss: () -> Void
+    let mix: GeneratedMixPresentation
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 18) {
-                MixArtwork(symbol: symbol, size: 112, cornerRadius: 14, symbolSize: 40)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("MADE FOR THIS MOMENT")
-                        .font(.caption2.bold())
-                        .foregroundStyle(.secondary)
-                    Text(title)
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
-                    Text(subtitle)
-                        .font(.callout)
+        DetailPage(title: mix.title) {
+            DetailHeader(kind: "Made for this moment", title: mix.title) {
+                MixArtwork(symbol: mix.symbol, size: 192, cornerRadius: 8, symbolSize: 64)
+            } details: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(mix.subtitle)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
-                    Button("Play", systemImage: "play.fill") { playAll() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(tracks.isEmpty || environment.isStartingPlayback)
+                    Text(mix.tracks.countAndDurationText)
+                        .fontWeight(.medium)
                 }
-                Spacer()
-                Button("Done", action: onDismiss)
-                    .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.borderless)
-                    .fontWeight(.semibold)
-                    .frame(maxHeight: .infinity, alignment: .top)
             }
-            .padding(22)
-
-            Divider()
-
-            NumberedTrackList(tracks: tracks) { track, index in play(track, at: index) }
+        } actions: {
+            PlayCircleButton(isBusy: environment.isStartingPlayback, help: "Play \(mix.title)") { playAll() }
+                .disabled(mix.tracks.isEmpty || environment.isStartingPlayback)
+        } content: {
+            TrackTable(tracks: mix.tracks, currentTrackURI: environment.playback?.item?.uri) { track, index in
+                environment.playLocally(.uris(mix.tracks.map(\.uri), offset: index), preview: track)
+            }
         }
-        .frame(minWidth: 620, idealWidth: 700, minHeight: 520, idealHeight: 650)
     }
 
     private func playAll() {
-        guard let first = tracks.first else { return }
+        guard let first = mix.tracks.first else { return }
         environment.playLocally(
-            .uris(tracks.map(\.uri)),
+            .uris(mix.tracks.map(\.uri)),
             preview: environment.playback?.shuffle == true ? nil : first
         )
-    }
-
-    private func play(_ track: SpotifyTrack, at index: Int) {
-        environment.playLocally(.uris(tracks.map(\.uri), offset: index), preview: track)
     }
 }

@@ -70,12 +70,10 @@ struct SearchView: View {
             VStack(alignment: .leading, spacing: 24) {
                 if !results.tracks.isEmpty {
                     resultSection("Songs") {
-                        VStack(spacing: 4) {
-                            ForEach(results.tracks) { track in
-                                TrackRow(track: track) { playTrack(track) }
-                                if track.id != results.tracks.last?.id { Divider() }
-                            }
+                        TrackTable(tracks: results.tracks, currentTrackURI: environment.playback?.item?.uri) { track, _ in
+                            playTrack(track)
                         }
+                        .padding(.horizontal, -18)
                     }
                 }
                 if !results.albums.isEmpty {
@@ -103,9 +101,15 @@ struct SearchView: View {
         ScrollView(.horizontal) {
             HStack(spacing: 16) {
                 ForEach(results.albums) { album in
-                    resultTile(title: album.name, subtitle: album.artists.displayNames, url: album.images.artworkURL(forPointSize: 132), symbol: "square.stack") {
-                        playContext(album.uri)
-                    }
+                    MediaCard(
+                        title: album.name,
+                        subtitle: album.artists.displayNames,
+                        artworkURL: album.images.artworkURL(forPointSize: 132),
+                        symbol: "square.stack",
+                        size: 132,
+                        onOpen: { environment.open(.album(album)) },
+                        onPlay: { playContext(album.uri) }
+                    )
                 }
             }
         }
@@ -116,9 +120,16 @@ struct SearchView: View {
         ScrollView(.horizontal) {
             HStack(spacing: 16) {
                 ForEach(results.artists) { artist in
-                    resultTile(title: artist.name, subtitle: "Artist", url: artist.images?.first?.url, symbol: "person.fill") {
-                        if let uri = artist.uri { playContext(uri) }
-                    }
+                    MediaCard(
+                        title: artist.name,
+                        subtitle: "Artist",
+                        artworkURL: artist.images?.artworkURL(forPointSize: 132),
+                        symbol: "person.fill",
+                        size: 132,
+                        isCircular: true,
+                        onOpen: { environment.open(.artist(artist)) },
+                        onPlay: { if let uri = artist.uri { playContext(uri) } }
+                    )
                 }
             }
         }
@@ -132,25 +143,13 @@ struct SearchView: View {
                     PlaylistCard(
                         playlist: playlist,
                         artworkSize: 132,
-                        onOpen: { environment.presentPlaylist(playlist) },
+                        onOpen: { environment.open(.playlist(playlist)) },
                         onPlay: { playContext(playlist.uri) }
                     )
                 }
             }
         }
         .scrollIndicators(.hidden)
-    }
-
-    private func resultTile(title: String, subtitle: String, url: URL?, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                ArtworkView(url: url, size: 132, cornerRadius: 9, symbol: symbol)
-                Text(title).fontWeight(.semibold).lineLimit(1)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .frame(width: 132, alignment: .leading)
-        }
-        .buttonStyle(.plain)
     }
 
     private func scheduleSearch(immediate: Bool) {
